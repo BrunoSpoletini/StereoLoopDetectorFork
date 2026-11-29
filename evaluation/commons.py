@@ -1,10 +1,10 @@
 """Funciones comunes para evaluar las corridas de StereoLoopDetector.
 
 - Carga de resultados: el .yml que escribe el detector (formato OpenCV FileStorage).
-- Carga de ground truth: csv de poses `id,x,y,ow,ox,oy,oz` sin header, una fila por imagen.
-- Carga de orientación: yaw por imagen (FieldSAFE: heading_<seq>.csv; Rosario: cuaternión de gt_<seq>.csv).
-- Cálculo de error: error de traslación de cada loop contra el ground truth, escalar (solo magnitudes) y
-  vectorial (absoluto y relativo a la distancia GT).
+- Carga de ground truth: csv de poses `id,x,y,ow,ox,oy,oz` sin header, una fila por imagen, y la dirección de
+  avance de cada imagen (FieldSAFE: heading_<seq>.csv; Rosario: cuaternión de gt_<seq>.csv).
+- Cálculo de error: error de traslación de cada loop contra el ground truth, escalar (solo largos) y
+  vectorial (absoluto, relativo a la distancia GT y ángulo).
 """
 from pathlib import Path
 
@@ -47,26 +47,18 @@ def load_ground_truth(path, num_images=None):
     return poses[:, 1:3]
 
 
-def translation_errors(xy, q, m, t_est, stopped_path_m=STOPPED_PATH_M):
-    """Error de traslación de cada loop: e = | ‖t_est‖ − ‖xy[q] − xy[m]‖ |.
-
-    Se compara solo la magnitud porque el ground truth no tiene orientación y el detector descarta la
-    rotación de PnP. Devuelve (err, stopped), donde `stopped` marca los loops en los que el robot recorrió
-    menos de `stopped_path_m` metros entre match y query.
-    """
-    gt_dist = np.linalg.norm(xy[q] - xy[m], axis=1)
-    err = np.abs(np.linalg.norm(t_est, axis=1) - gt_dist)
-    cum_path = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))])
-    stopped = (cum_path[q] - cum_path[m]) < stopped_path_m
-    return err, stopped
+def wrap(angle):
+    """Ángulo [rad] llevado a (−π, π]."""
+    return np.angle(np.exp(1j * angle))
 
 
-def load_yaw(prepared, seq, num_images=None):
-    """Yaw [rad] de cada imagen, o None si el dataset no trae orientación.
+def load_heading(prepared, seq, xy):
+    """Dirección de avance [rad] de cada imagen en el marco de `xy`, o None si el dataset no trae orientación.
 
-    FieldSAFE: `heading_<seq>.csv` (`id,yaw`). Rosario: cuaternión de `gt_<seq>.csv`
-    (`id,t,x,y,z,qx,qy,qz,qw`). El cero del yaw no tiene por qué coincidir con la dirección de avance:
-    `forward_heading` lo calibra contra el GPS.
+    El yaw sale de `heading_<seq>.csv` (FieldSAFE, `id,yaw`) o del cuaternión de `gt_<seq>.csv` (Rosario,
+    `id,t,x,y,z,qx,qy,qz,qw`). Su cero no coincide con la dirección de avance, así que se le suma un offset
+    constante: la mediana de (dirección del desplazamiento GPS − yaw) en los tramos de 20 imágenes en los que
+    el robot se movió más de 0.5 m.
     """
     prepared = Path(prepared)
     heading, gt = prepared / f'heading_{seq}.csv', prepared / f'gt_{seq}.csv'
@@ -77,48 +69,51 @@ def load_yaw(prepared, seq, num_images=None):
         yaw = np.arctan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy ** 2 + qz ** 2))
     else:
         return None
-    if num_images is not None:
-        assert len(yaw) == num_images, f'{len(yaw)} yaws para {num_images} imágenes'
-    return yaw
+    assert len(yaw) == len(xy), f'{len(yaw)} yaws para {len(xy)} poses'
+    d = xy[20:] - xy[:-20]
+    moving = np.linalg.norm(d, axis=1) > 0.5
+    return yaw + np.median(wrap(np.arctan2(d[moving, 1], d[moving, 0]) - yaw[:-20][moving]))
 
 
-def forward_heading(xy, yaw, step=20, min_move_m=0.5):
-    """Dirección de avance [rad] de cada imagen en el marco de xy: yaw + un offset constante.
+def travelled(xy):
+    """Camino recorrido [m] desde la primera imagen hasta cada una.
 
-    El offset es la mediana de (dirección del desplazamiento GPS − yaw) en los tramos de `step` imágenes en
-    los que el robot se movió más de `min_move_m`.
+    Un loop es "con robot detenido" si travelled[q] − travelled[m] < STOPPED_PATH_M.
     """
-    d = xy[step:] - xy[:-step]
-    moving = np.linalg.norm(d, axis=1) > min_move_m
-    offset = np.median(np.angle(np.exp(1j * (np.arctan2(d[moving, 1], d[moving, 0]) - yaw[:-step][moving]))))
-    return yaw + offset
+    return np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))])
 
 
-def translation_errors_vec(xy, heading, q, m, t_est, min_rel_dist_m=MIN_REL_DIST_M):
-    """Error vectorial de traslación de cada loop, en el marco de la cámara del query.
+def translation_errors(xy, q, m, t_est, heading=None, min_rel_dist_m=MIN_REL_DIST_M):
+    """Error de traslación de cada loop contra el ground truth.
 
-    El PnP da X_q = R X_m + t, así que −t es el desplazamiento match → query visto desde el query
-    (x derecha, y abajo, z adelante). El GT es xy[q] − xy[m] rotado con `heading[q]` (de `forward_heading`),
-    con y = 0 porque el terreno es plano.
+    El PnP da X_q = R X_m + t, así que −t es el desplazamiento match → query visto desde la cámara del query
+    (x derecha, y abajo, z adelante). El GT es Δ = xy[q] − xy[m]; para compararlo componente a componente se
+    rota al marco de la cámara con `heading[q]` (de `load_heading`), con y = 0 porque el terreno es plano.
 
     Devuelve un dict de arrays (n_loops,):
-    - `abs`: ‖−t − Δ_gt‖ [m];
-    - `rel`: abs / ‖Δ_gt‖, NaN si ‖Δ_gt‖ < `min_rel_dist_m` (con el robot quieto el cociente no tiene sentido);
-    - `angle`: ángulo [°] entre −t y Δ_gt en el plano del suelo (x, z), NaN con la misma condición;
-    - `gt_cam`: Δ_gt en el marco de la cámara, (n_loops, 3).
+    - `gt_dist`: ‖Δ‖ [m]; `est_dist`: ‖t‖ [m];
+    - `scalar`: |‖t‖ − ‖Δ‖| [m], compara solo los largos;
+    - `vec`: ‖−t − Δ‖ [m], en 3D (incluye la componente vertical de t);
+    - `rel`: vec / ‖Δ‖, NaN si ‖Δ‖ < `min_rel_dist_m` (con el robot quieto el cociente no tiene sentido);
+    - `angle`: ángulo [°] entre −t y Δ en el plano del suelo (x, z), NaN con la misma condición;
+    - `gt_cam`: Δ en el marco de la cámara, (n_loops, 3).
+    Sin `heading`, `vec`, `rel`, `angle` y `gt_cam` son NaN.
     """
     d = xy[q] - xy[m]
-    psi = heading[q]
-    fwd = np.c_[np.cos(psi), np.sin(psi)]
-    right = np.c_[np.sin(psi), -np.cos(psi)]
-    gt_cam = np.c_[(d * right).sum(1), np.zeros(len(q)), (d * fwd).sum(1)]
-    pred = -np.asarray(t_est, dtype=float).reshape(-1, 3)
     gt_dist = np.linalg.norm(d, axis=1)
-    err = np.linalg.norm(pred - gt_cam, axis=1)
+    est_dist = np.linalg.norm(t_est, axis=1)
+    out = dict(gt_dist=gt_dist, est_dist=est_dist, scalar=np.abs(est_dist - gt_dist))
+    if heading is None:
+        nan = np.full(len(q), np.nan)
+        return out | dict(vec=nan, rel=nan, angle=nan, gt_cam=np.full((len(q), 3), np.nan))
+
+    psi = heading[q]
+    gt_cam = np.c_[d[:, 0] * np.sin(psi) - d[:, 1] * np.cos(psi), np.zeros(len(q)),
+                   d[:, 0] * np.cos(psi) + d[:, 1] * np.sin(psi)]
+    vec = np.linalg.norm(-t_est - gt_cam, axis=1)
     far = gt_dist >= min_rel_dist_m
-    p, g = pred[:, [0, 2]], gt_cam[:, [0, 2]]
     with np.errstate(invalid='ignore', divide='ignore'):
-        cos = (p * g).sum(1) / (np.linalg.norm(p, axis=1) * gt_dist)
-        rel = np.where(far, err / gt_dist, np.nan)
-    angle = np.where(far, np.degrees(np.arccos(np.clip(cos, -1, 1))), np.nan)
-    return dict(abs=err, rel=rel, angle=angle, gt_cam=gt_cam)
+        rel = np.where(far, vec / gt_dist, np.nan)
+        angle = np.where(far, np.degrees(np.abs(wrap(np.arctan2(-t_est[:, 0], -t_est[:, 2])
+                                                     - np.arctan2(gt_cam[:, 0], gt_cam[:, 2])))), np.nan)
+    return out | dict(vec=vec, rel=rel, angle=angle, gt_cam=gt_cam)

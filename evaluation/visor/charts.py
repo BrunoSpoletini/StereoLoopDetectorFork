@@ -136,7 +136,7 @@ def _loop_traces(df, runs, three_d):
 
 def trajectory_3d(traj, df, runs, color_time=True):
     """Pose del robot (x, y) en funcion del tiempo (eje z) con los loops como segmentos query–match."""
-    xy, _, t = traj
+    xy, t = traj[0], traj[2]
     step = max(1, len(xy) // 20000)  # la trayectoria completa puede tener >30k frames
     xy, t = xy[::step], t[::step]
     line = dict(color=t, colorscale=[[0, '#d6d5d0'], [1, '#3d3c38']], width=4, colorbar=dict(title='t [s]', thickness=10, len=0.5)) \

@@ -47,8 +47,7 @@ def trajectory(session, roots_items, mtime):
 @st.cache_data(show_spinner='Cargando loops…')
 def loops(yml, mtime, session, run_id, roots_items, poses_mtime, far_m, stopped_m):
     traj = trajectory(session, roots_items, poses_mtime)
-    heading = data.load_heading(session, dict(roots_items), traj[0])
-    return data.loops_table(yml, session, run_id, traj, far_m, stopped_m, heading)
+    return data.loops_table(yml, session, run_id, traj, far_m, stopped_m)
 
 
 def load_selection(runs, sessions, roots, far_m, stopped_m):

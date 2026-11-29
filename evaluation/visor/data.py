@@ -19,8 +19,8 @@ import pandas as pd
 
 EVAL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(EVAL))
-from commons import (MIN_REL_DIST_M, STOPPED_PATH_M, forward_heading, load_ground_truth, load_results, load_yaw,  # noqa: E402
-                     translation_errors, translation_errors_vec)
+from commons import (MIN_REL_DIST_M, STOPPED_PATH_M, load_ground_truth, load_heading, load_results,  # noqa: E402
+                     translation_errors, travelled)
 
 SOURCES = {'finalRuns': EVAL / 'finalRuns', 'testRuns': EVAL / 'testRuns'}
 FAR_M = 5.0  # query y match a mas de esto segun el GT: no son el mismo lugar
@@ -115,42 +115,31 @@ def frame_times(session, roots, n):
 
 
 def load_trajectory(session, roots):
-    """(xy, camino acumulado, tiempos) de una sesion."""
-    xy = load_ground_truth(poses_path(session, roots))
-    cum = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))])
-    return xy, cum, frame_times(session, roots, len(xy))
-
-
-def load_heading(session, roots, xy):
-    """Direccion de avance [rad] por imagen (commons.forward_heading), o None si el dataset no trae yaw."""
+    """(xy, camino acumulado, tiempos, direccion de avance o None) de una sesion."""
     s = SESSIONS[session]
-    yaw = load_yaw(roots[s.dataset], s.seq, len(xy))
-    return None if yaw is None else forward_heading(xy, yaw)
+    xy = load_ground_truth(poses_path(session, roots))
+    return xy, travelled(xy), frame_times(session, roots, len(xy)), load_heading(roots[s.dataset], s.seq, xy)
 
 
-def loops_table(results_yml, session, run_id, traj, far_m=FAR_M, stopped_m=STOPPED_PATH_M, heading=None):
-    """Una fila por loop detectado, con el error de traslacion escalar (commons.translation_errors) y, si hay
-    `heading`, el vectorial (commons.translation_errors_vec: absoluto, relativo y angulo; NaN si no hay).
+def loops_table(results_yml, session, run_id, traj, far_m=FAR_M, stopped_m=STOPPED_PATH_M):
+    """Una fila por loop detectado, con los errores de traslacion de commons.translation_errors (los
+    vectoriales son NaN si el dataset no trae orientacion).
 
     Clase de cada loop: 'detenido' si el robot recorrio menos de stopped_m entre match y query, 'lejano' si
     query y match estan a mas de far_m segun el GT, 'en movimiento' en otro caso.
     """
-    xy, cum, times = traj
+    xy, cum, times, heading = traj
     res, q, m, t = load_results(results_yml)
     if res['num_images'] != len(xy):
         raise ValueError(f"{res['num_images']} imágenes en el .yml vs {len(xy)} poses")
-    err, stopped = translation_errors(xy, q, m, t, stopped_m)
-    if heading is not None:
-        vec = translation_errors_vec(xy, heading, q, m, t)
-    else:
-        vec = dict.fromkeys(('abs', 'rel', 'angle'), np.full(len(q), np.nan))
-    gd = np.linalg.norm(xy[q] - xy[m], axis=1)
-    cls = np.where(stopped, 'detenido', np.where(gd > far_m, 'lejano', 'en movimiento'))
+    e = translation_errors(xy, q, m, t, heading)
+    path_sep = cum[q] - cum[m]
+    cls = np.where(path_sep < stopped_m, 'detenido', np.where(e['gt_dist'] > far_m, 'lejano', 'en movimiento'))
     df = pd.DataFrame(dict(
         run=run_id, session=session, query=q, match=m, t_query=times[q], t_match=times[m],
         x_query=xy[q, 0], y_query=xy[q, 1], x_match=xy[m, 0], y_match=xy[m, 1],
-        gt_dist=gd, est_dist=np.linalg.norm(t, axis=1), path_sep=cum[q] - cum[m], clase=cls, error=err,
-        error_vec=vec['abs'], error_rel=vec['rel'], angle=vec['angle']))
+        gt_dist=e['gt_dist'], est_dist=e['est_dist'], path_sep=path_sep, clase=cls, error=e['scalar'],
+        error_vec=e['vec'], error_rel=e['rel'], angle=e['angle']))
     qcsv = Path(str(results_yml).replace('_results.yml', '_queries.csv'))
     if qcsv.exists() and len(df):
         diag = pd.read_csv(qcsv)

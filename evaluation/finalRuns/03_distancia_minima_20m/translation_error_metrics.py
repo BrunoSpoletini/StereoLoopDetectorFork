@@ -1,4 +1,4 @@
-"""Diagrama explicativo: error de traslación escalar (el que usa commons.translation_errors) contra el vectorial,
+"""Diagrama explicativo: error de traslación escalar contra el vectorial (los dos de commons.translation_errors),
 sobre un loop real de Dinámica #1 (corrida 03)."""
 import sys
 import numpy as np
@@ -9,7 +9,7 @@ from matplotlib.patches import Arc, FancyArrowPatch
 
 EVAL = '/home/bruno/Desktop/tesina/StereoLoopDetectorFork/evaluation'
 sys.path.insert(0, EVAL)
-from commons import load_results  # noqa: E402
+from commons import load_ground_truth, load_heading, load_results, translation_errors  # noqa: E402
 
 RUN = '03_distancia_minima_20m'
 SEQ = '2016-10-25-11-41-21'
@@ -20,25 +20,20 @@ QUERY = 1855  # loop con el largo casi bien y la dirección corrida ~45°
 res, q, m, t = load_results(f'{EVAL}/finalRuns/{RUN}/fs_dynamic1_results.yml')
 i = int(np.where(q == QUERY)[0][0])
 qi, mi = q[i], m[i]
-xy = np.loadtxt(f'{PREP}/poses_{SEQ}.csv', delimiter=',')[:, 1:3]
-h = np.loadtxt(f'{PREP}/heading_{SEQ}.csv', delimiter=',')[:, 1]
-
-# Offset entre la columna de heading y la dirección de avance real (mediana sobre los tramos en movimiento).
-d = xy[20:] - xy[:-20]
-mov = np.linalg.norm(d, axis=1) > 0.5
-off = np.median(np.angle(np.exp(1j * (np.arctan2(d[mov, 1], d[mov, 0]) - h[:-20][mov]))))
+xy = load_ground_truth(f'{PREP}/poses_{SEQ}.csv', res['num_images'])
+heading = load_heading(PREP, SEQ, xy)
+e = translation_errors(xy, q[[i]], m[[i]], t[[i]], heading)
 
 # GT en el marco de la cámara del query: x = derecha, y = abajo (0, suelo plano), z = adelante.
 D = xy[qi] - xy[mi]
-psi = h[qi] + off
+psi = heading[qi]
 fwd = np.array([np.cos(psi), np.sin(psi)])
 right = np.array([np.sin(psi), -np.cos(psi)])
-g = np.array([D @ right, 0.0, D @ fwd])
+g = e['gt_cam'][0]
 p = -t[i]  # X_q = R X_m + t  =>  -t es el desplazamiento match -> query en el marco del query
 
-gn, pn = np.linalg.norm(g), np.linalg.norm(p)
-e_scalar = abs(pn - gn)
-e_vec = np.linalg.norm(p - g)
+gn, pn = e['gt_dist'][0], e['est_dist'][0]
+e_scalar, e_vec = e['scalar'][0], e['vec'][0]
 
 SURF, INK, INK2, GRID = '#fcfcfb', '#0b0b0b', '#52514e', '#e4e3df'
 C_PRED, C_GT, C_ERR = '#2a78d6', '#eb6834', '#0b0b0b'
