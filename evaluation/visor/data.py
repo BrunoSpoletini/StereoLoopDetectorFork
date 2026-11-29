@@ -30,7 +30,7 @@ DATASETS = {  # dataset -> (nombre para mostrar, variable de entorno, carpeta pr
     'rosario': ('RosarioV2 640×360', 'SLD_ROSARIO', '/mnt/datalake/datasets/rosariov2/prepared'),
     'rosariofr': ('RosarioV2 1280×720', 'SLD_ROSARIO_FR', '/mnt/datalake/datasets/rosariov2_fullres/prepared'),
 }
-CLASSES = ['en movimiento', 'detenido', 'lejano']
+CLASSES = ['en movimiento', 'detenido', 'falso positivo']
 
 
 @dataclass
@@ -125,7 +125,7 @@ def loops_table(results_yml, session, run_id, traj, far_m=FAR_M, stopped_m=STOPP
     """Una fila por loop detectado, con los errores de traslacion de commons.translation_errors (los
     vectoriales son NaN si el dataset no trae orientacion).
 
-    Clase de cada loop: 'detenido' si el robot recorrio menos de stopped_m entre match y query, 'lejano' si
+    Clase de cada loop: 'detenido' si el robot recorrio menos de stopped_m entre match y query, 'falso positivo' si
     query y match estan a mas de far_m segun el GT, 'en movimiento' en otro caso.
     """
     xy, cum, times, heading = traj
@@ -134,7 +134,7 @@ def loops_table(results_yml, session, run_id, traj, far_m=FAR_M, stopped_m=STOPP
         raise ValueError(f"{res['num_images']} imágenes en el .yml vs {len(xy)} poses")
     e = translation_errors(xy, q, m, t, heading)
     path_sep = cum[q] - cum[m]
-    cls = np.where(path_sep < stopped_m, 'detenido', np.where(e['gt_dist'] > far_m, 'lejano', 'en movimiento'))
+    cls = np.where(path_sep < stopped_m, 'detenido', np.where(e['gt_dist'] > far_m, 'falso positivo', 'en movimiento'))
     df = pd.DataFrame(dict(
         run=run_id, session=session, query=q, match=m, t_query=times[q], t_match=times[m],
         x_query=xy[q, 0], y_query=xy[q, 1], x_match=xy[m, 0], y_match=xy[m, 1],
@@ -158,7 +158,7 @@ def summary(df, info):
         rows.append({
             'corrida': run, 'sesión': session, 'imágenes': res.get('num_images'), 'loops': len(d),
             'en movimiento': int((d.clase == 'en movimiento').sum()), 'detenido': int((d.clase == 'detenido').sum()),
-            'lejano': int((d.clase == 'lejano').sum()),
+            'falso positivo': int((d.clase == 'falso positivo').sum()),
             'error escalar mediano [m]': mov.error.median(),
             'error escalar p90 [m]': mov.error.quantile(0.9),
             'error escalar máx [m]': mov.error.max(),
