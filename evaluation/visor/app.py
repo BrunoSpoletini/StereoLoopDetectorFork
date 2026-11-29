@@ -17,6 +17,7 @@ import charts  # noqa: E402
 import data  # noqa: E402
 
 VIEWS = ['Resumen', 'Error de traslación', 'Dispersión', 'Trayectoria 3D', 'Mapa 2D']
+ERROR_METRICS = {'Escalar [m]': 'error', 'Vectorial [m]': 'error_vec', 'Relativo': 'error_rel', 'Ángulo [°]': 'angle'}
 CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
@@ -30,7 +31,7 @@ h1 { font-weight: 700; letter-spacing: -0.02em; }
 .badge { font-size: .7rem; font-weight: 600; padding: .1rem .45rem; border-radius: .6rem;
          background: rgba(128,128,128,.16); text-transform: uppercase; letter-spacing: .04em; }
 .run-desc { opacity: .72; font-size: .85rem; margin: .35rem 0 .6rem; min-height: 1.2rem; }
-.run-stats { display: grid; grid-template-columns: repeat(4, auto); gap: 1rem; justify-content: start; }
+.run-stats { display: grid; grid-template-columns: repeat(5, auto); gap: 1rem; justify-content: start; }
 .run-stats div { display: flex; flex-direction: column; }
 .run-stats b { font-size: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .run-stats span { font-size: .66rem; white-space: nowrap; opacity: .65; text-transform: uppercase; letter-spacing: .04em; }
@@ -46,7 +47,8 @@ def trajectory(session, roots_items, mtime):
 @st.cache_data(show_spinner='Cargando loops…')
 def loops(yml, mtime, session, run_id, roots_items, poses_mtime, far_m, stopped_m):
     traj = trajectory(session, roots_items, poses_mtime)
-    return data.loops_table(yml, session, run_id, traj, far_m, stopped_m)
+    heading = data.load_heading(session, dict(roots_items), traj[0])
+    return data.loops_table(yml, session, run_id, traj, far_m, stopped_m, heading)
 
 
 def load_selection(runs, sessions, roots, far_m, stopped_m):
@@ -72,7 +74,8 @@ def load_selection(runs, sessions, roots, far_m, stopped_m):
                 continue
             dfs.append(df)
             info[(run.id, s)] = res
-    df = pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame(columns=['run', 'session', 'clase', 'error'])
+    df = pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame(
+        columns=['run', 'session', 'clase', 'error', 'error_vec', 'error_rel', 'angle'])
     return df, info, problems
 
 
@@ -95,8 +98,9 @@ def run_cards(runs, df, colors):
     cols = st.columns(min(len(runs), 3))
     for i, run in enumerate(runs):
         d = df[df.run == run.id]
-        mov = d[d.clase == 'en movimiento'].error
-        med = f'{mov.median():.3f}' if len(mov) else '—'
+        mov = d[d.clase == 'en movimiento']
+        med = f'{mov.error.median():.3f}' if len(mov) else '—'
+        med_vec = f'{mov.error_vec.median():.3f}' if mov.error_vec.notna().any() else '—'
         with cols[i % len(cols)].container(border=True):
             st.markdown(
                 f'<div class="run-head"><span class="run-dot" style="background:{colors[run.id]}"></span>'
@@ -105,7 +109,8 @@ def run_cards(runs, df, colors):
                 f'<div class="run-stats"><div><b>{len(d)}</b><span>loops</span></div>'
                 f'<div><b>{(d.clase == "en movimiento").sum()}</b><span>en movimiento</span></div>'
                 f'<div><b>{(d.clase == "detenido").sum()}</b><span>detenido</span></div>'
-                f'<div><b>{med}</b><span>error mediano [m]</span></div></div>',
+                f'<div><b>{med}</b><span>error escalar [m]</span></div>'
+                f'<div><b>{med_vec}</b><span>error vectorial [m]</span></div></div>',
                 unsafe_allow_html=True)
 
 
@@ -178,18 +183,25 @@ def main():
                                                      for c in sdf.columns if '[m]' in c})
 
     elif view == 'Error de traslación':
+        col = ERROR_METRICS[segmented('Métrica de error', list(ERROR_METRICS), 'Vectorial [m]', 'box_metric')]
         cls = class_filter('box_cls', ['en movimiento'])
         d = df[df.clase.isin(cls)]
+        if col == 'error_rel':
+            st.caption(f'El error relativo solo se calcula si query y match están a más de '
+                       f'{data.MIN_REL_DIST_M:g} m según el GT (con el robot quieto el cociente no tiene sentido).')
         with st.container(border=True):
-            st.plotly_chart(charts.boxplot(d, run_ids, labels))
-        stats = d.groupby(['run', 'session']).error.describe(percentiles=[.5, .9])[['count', '50%', '90%', 'max']]
-        st.dataframe(stats.rename(columns={'count': 'n', '50%': 'mediana [m]', '90%': 'p90 [m]', 'max': 'máx [m]'})
+            st.plotly_chart(charts.boxplot(d, run_ids, labels, col))
+        unit = '' if col == 'error_rel' else (' [°]' if col == 'angle' else ' [m]')
+        stats = d.groupby(['run', 'session'])[col].describe(percentiles=[.5, .9])[['count', '50%', '90%', 'max']]
+        st.dataframe(stats.rename(columns={'count': 'n', '50%': f'mediana{unit}', '90%': f'p90{unit}',
+                                           'max': f'máx{unit}'})
                      .reset_index().assign(run=lambda x: x.run.map(charts.short),
                                            session=lambda x: x.session.map(labels)),
                      hide_index=True)
 
     elif view == 'Dispersión':
-        cols = [c for c in ['gt_dist', 'est_dist', 'error', 'path_sep', 'geom_inliers', 'best_score'] if c in df]
+        cols = [c for c in ['gt_dist', 'est_dist', 'error', 'error_vec', 'error_rel', 'angle', 'path_sep',
+                            'geom_inliers', 'best_score'] if c in df]
         c1, c2, c3, c4 = st.columns([1, 1, 1, 2])
         x = c1.selectbox('Eje x', cols, index=0, format_func=lambda c: charts.LABEL.get(c, c))
         y = c2.selectbox('Eje y', cols, index=1, format_func=lambda c: charts.LABEL.get(c, c))

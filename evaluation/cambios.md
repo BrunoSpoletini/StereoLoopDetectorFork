@@ -1,3 +1,6 @@
+29 de Noviembre de 2026:
+- Nueva métrica de error de traslación vectorial en commons
+
 4 de Octubre de 2026:
 - El PnP de la verificación geométrica ahora usa los intrínsecos rectificados (las 3 primeras columnas de la matriz de proyección P izquierda) y sin distorsión, en vez de la K cruda + coeficientes de distorsión. Las imágenes y la triangulación están rectificadas, así que la K cruda introducía un sesgo en la traslación: con el robot detenido en FieldSAFE daba ‖t‖ ≈ 0.16 m cuando la verdad es ≈ 0 (fx 556 vs 581, 4 %). Con la K rectificada baja a ≈ 1 mm (arreglo traído de la branch claude).
 

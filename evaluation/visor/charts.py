@@ -13,7 +13,10 @@ OTHER = '#8a8984'
 TRACK = '#a8a7a1'
 
 LABEL = {
-    'error': 'Error de traslación |‖t_est‖ − ‖Δp_gt‖| [m]',
+    'error': 'Error escalar |‖t_est‖ − ‖Δp_gt‖| [m]',
+    'error_vec': 'Error vectorial ‖t_est − Δp_gt‖ [m]',
+    'error_rel': 'Error relativo ‖t_est − Δp_gt‖ / ‖Δp_gt‖',
+    'angle': 'Ángulo entre t_est y Δp_gt [°]',
     'gt_dist': 'Distancia GT query–match [m]',
     'est_dist': 'Traslación estimada ‖t_est‖ [m]',
     'path_sep': 'Camino recorrido entre match y query [m]',
@@ -23,8 +26,11 @@ LABEL = {
 
 HOVER = ('<b>%{customdata[0]}</b><br>%{customdata[1]}<br>query %{customdata[2]} ↔ match %{customdata[3]}'
          ' · %{customdata[4]}<br>dist GT %{customdata[5]:.2f} m · ‖t‖ %{customdata[6]:.2f} m'
-         '<br>error %{customdata[7]:.3f} m · camino %{customdata[8]:.0f} m<extra></extra>')
-HOVER_COLS = ['run', 'session', 'query', 'match', 'clase', 'gt_dist', 'est_dist', 'error', 'path_sep']
+         '<br>error escalar %{customdata[7]:.3f} m · vectorial %{customdata[9]:.3f} m'
+         '<br>relativo %{customdata[10]:.2f} · ángulo %{customdata[11]:.0f}° · camino %{customdata[8]:.0f} m'
+         '<extra></extra>')
+HOVER_COLS = ['run', 'session', 'query', 'match', 'clase', 'gt_dist', 'est_dist', 'error', 'path_sep',
+              'error_vec', 'error_rel', 'angle']
 
 
 def run_colors(runs):
@@ -58,18 +64,18 @@ def summary_bars(sdf, metric, runs, labels):
     return _layout(fig, height=420)
 
 
-def boxplot(df, runs, labels):
-    """Error de traslacion por sesion; una caja por corrida, con todos los loops como puntos."""
+def boxplot(df, runs, labels, col='error'):
+    """Error de traslacion `col` por sesion; una caja por corrida, con todos los loops como puntos."""
     colors = run_colors(runs)
     fig = go.Figure()
     for r in runs:
-        d = df[df.run == r]
-        fig.add_trace(go.Box(x=[labels(s) for s in d.session], y=d.error, name=f'{short(r)} ({len(d)})',
+        d = df[(df.run == r) & df[col].notna()]
+        fig.add_trace(go.Box(x=[labels(s) for s in d.session], y=d[col], name=f'{short(r)} ({len(d)})',
                              marker=dict(color=colors[r], size=5, opacity=0.5), line=dict(width=1.5),
                              boxpoints='all', jitter=0.35, pointpos=0, customdata=d[HOVER_COLS],
                              hovertemplate=HOVER))
     fig.update_layout(boxmode='group')
-    fig.update_yaxes(title=LABEL['error'], rangemode='tozero')
+    fig.update_yaxes(title=LABEL[col], rangemode='tozero')
     return _layout(fig, height=560)
 
 

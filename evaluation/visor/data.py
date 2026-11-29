@@ -19,7 +19,8 @@ import pandas as pd
 
 EVAL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(EVAL))
-from commons import STOPPED_PATH_M, load_ground_truth, load_results, translation_errors  # noqa: E402
+from commons import (MIN_REL_DIST_M, STOPPED_PATH_M, forward_heading, load_ground_truth, load_results, load_yaw,  # noqa: E402
+                     translation_errors, translation_errors_vec)
 
 SOURCES = {'finalRuns': EVAL / 'finalRuns', 'testRuns': EVAL / 'testRuns'}
 FAR_M = 5.0  # query y match a mas de esto segun el GT: no son el mismo lugar
@@ -27,7 +28,7 @@ FAR_M = 5.0  # query y match a mas de esto segun el GT: no son el mismo lugar
 DATASETS = {  # dataset -> (nombre para mostrar, variable de entorno, carpeta prepared por defecto)
     'fieldsafe': ('FieldSAFE', 'SLD_FIELDSAFE', '/mnt/datalake/datasets/fieldsafe/prepared'),
     'rosario': ('RosarioV2 640×360', 'SLD_ROSARIO', '/mnt/datalake/datasets/rosariov2/prepared'),
-    'rosariofr': ('RosarioV2 1280×720', 'SLD_ROSARIO_FR', '/home/bruno/Desktop/tesina/datasets/rosariov2_fullres/prepared'),
+    'rosariofr': ('RosarioV2 1280×720', 'SLD_ROSARIO_FR', '/mnt/datalake/datasets/rosariov2_fullres/prepared'),
 }
 CLASSES = ['en movimiento', 'detenido', 'lejano']
 
@@ -120,8 +121,16 @@ def load_trajectory(session, roots):
     return xy, cum, frame_times(session, roots, len(xy))
 
 
-def loops_table(results_yml, session, run_id, traj, far_m=FAR_M, stopped_m=STOPPED_PATH_M):
-    """Una fila por loop detectado, con el error de traslacion de commons.translation_errors.
+def load_heading(session, roots, xy):
+    """Direccion de avance [rad] por imagen (commons.forward_heading), o None si el dataset no trae yaw."""
+    s = SESSIONS[session]
+    yaw = load_yaw(roots[s.dataset], s.seq, len(xy))
+    return None if yaw is None else forward_heading(xy, yaw)
+
+
+def loops_table(results_yml, session, run_id, traj, far_m=FAR_M, stopped_m=STOPPED_PATH_M, heading=None):
+    """Una fila por loop detectado, con el error de traslacion escalar (commons.translation_errors) y, si hay
+    `heading`, el vectorial (commons.translation_errors_vec: absoluto, relativo y angulo; NaN si no hay).
 
     Clase de cada loop: 'detenido' si el robot recorrio menos de stopped_m entre match y query, 'lejano' si
     query y match estan a mas de far_m segun el GT, 'en movimiento' en otro caso.
@@ -131,12 +140,17 @@ def loops_table(results_yml, session, run_id, traj, far_m=FAR_M, stopped_m=STOPP
     if res['num_images'] != len(xy):
         raise ValueError(f"{res['num_images']} imágenes en el .yml vs {len(xy)} poses")
     err, stopped = translation_errors(xy, q, m, t, stopped_m)
+    if heading is not None:
+        vec = translation_errors_vec(xy, heading, q, m, t)
+    else:
+        vec = dict.fromkeys(('abs', 'rel', 'angle'), np.full(len(q), np.nan))
     gd = np.linalg.norm(xy[q] - xy[m], axis=1)
     cls = np.where(stopped, 'detenido', np.where(gd > far_m, 'lejano', 'en movimiento'))
     df = pd.DataFrame(dict(
         run=run_id, session=session, query=q, match=m, t_query=times[q], t_match=times[m],
         x_query=xy[q, 0], y_query=xy[q, 1], x_match=xy[m, 0], y_match=xy[m, 1],
-        gt_dist=gd, est_dist=np.linalg.norm(t, axis=1), path_sep=cum[q] - cum[m], clase=cls, error=err))
+        gt_dist=gd, est_dist=np.linalg.norm(t, axis=1), path_sep=cum[q] - cum[m], clase=cls, error=err,
+        error_vec=vec['abs'], error_rel=vec['rel'], angle=vec['angle']))
     qcsv = Path(str(results_yml).replace('_results.yml', '_queries.csv'))
     if qcsv.exists() and len(df):
         diag = pd.read_csv(qcsv)
@@ -151,14 +165,19 @@ def summary(df, info):
     rows = []
     for (run, session), res in info.items():
         d = df[(df.run == run) & (df.session == session)]
-        mov = d[d.clase == 'en movimiento'].error
+        mov = d[d.clase == 'en movimiento']
         rows.append({
             'corrida': run, 'sesión': session, 'imágenes': res.get('num_images'), 'loops': len(d),
             'en movimiento': int((d.clase == 'en movimiento').sum()), 'detenido': int((d.clase == 'detenido').sum()),
             'lejano': int((d.clase == 'lejano').sum()),
-            'error mediano [m]': mov.median() if len(mov) else np.nan,
-            'error p90 [m]': mov.quantile(0.9) if len(mov) else np.nan,
-            'error máx [m]': mov.max() if len(mov) else np.nan,
+            'error escalar mediano [m]': mov.error.median(),
+            'error escalar p90 [m]': mov.error.quantile(0.9),
+            'error escalar máx [m]': mov.error.max(),
+            'error vectorial mediano [m]': mov.error_vec.median(),
+            'error vectorial p90 [m]': mov.error_vec.quantile(0.9),
+            'error relativo mediano': mov.error_rel.median(),
+            'error relativo p90': mov.error_rel.quantile(0.9),
+            'ángulo mediano [°]': mov.angle.median(),
             'distancia mínima [m]': res.get('min_travel_distance', np.nan),
             'detección [ms]': res.get('loop_detection_time_ms', np.nan),
         })
