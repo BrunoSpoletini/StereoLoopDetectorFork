@@ -19,7 +19,7 @@ import pandas as pd
 
 EVAL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(EVAL))
-from commons import (MIN_REL_DIST_M, STOPPED_PATH_M, load_ground_truth, load_heading, load_results,  # noqa: E402
+from commons import (MIN_REL_DIST_M, STOPPED_PATH_M, load_camera_poses, load_ground_truth, load_results,  # noqa: E402
                      translation_errors, travelled)
 
 SOURCES = {'finalRuns': EVAL / 'finalRuns', 'testRuns': EVAL / 'testRuns'}
@@ -115,10 +115,10 @@ def frame_times(session, roots, n):
 
 
 def load_trajectory(session, roots):
-    """(xy, camino acumulado, tiempos, direccion de avance o None) de una sesion."""
+    """(xy, camino acumulado, tiempos, pose de la camara o None) de una sesion (ver commons.load_camera_poses)."""
     s = SESSIONS[session]
     xy = load_ground_truth(poses_path(session, roots))
-    return xy, travelled(xy), frame_times(session, roots, len(xy)), load_heading(roots[s.dataset], s.seq, xy)
+    return xy, travelled(xy), frame_times(session, roots, len(xy)), load_camera_poses(roots[s.dataset], s.seq, xy)
 
 
 def loops_table(results_yml, session, run_id, traj, far_m=FAR_M, stopped_m=STOPPED_PATH_M):
@@ -128,11 +128,11 @@ def loops_table(results_yml, session, run_id, traj, far_m=FAR_M, stopped_m=STOPP
     Clase de cada loop: 'detenido' si el robot recorrio menos de stopped_m entre match y query, 'falso positivo' si
     query y match estan a mas de far_m segun el GT, 'en movimiento' en otro caso.
     """
-    xy, cum, times, heading = traj
+    xy, cum, times, cam = traj
     res, q, m, t = load_results(results_yml)
     if res['num_images'] != len(xy):
         raise ValueError(f"{res['num_images']} imágenes en el .yml vs {len(xy)} poses")
-    e = translation_errors(xy, q, m, t, heading)
+    e = translation_errors(xy, q, m, t, cam)
     path_sep = cum[q] - cum[m]
     cls = np.where(path_sep < stopped_m, 'detenido', np.where(e['gt_dist'] > far_m, 'falso positivo', 'en movimiento'))
     df = pd.DataFrame(dict(

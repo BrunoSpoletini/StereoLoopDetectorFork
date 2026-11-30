@@ -24,7 +24,9 @@ loop. Solo cambia la traslación estimada.
 ## Evaluación
 
 [translation_error.ipynb](translation_error.ipynb) compara, loop por loop, el error de traslación de 01_originales_paper
-(K cruda) contra esta corrida (K rectificada). Gráficos: `translation_error_boxplot.png` y `translation_scatter.png`.
+(K cruda) contra esta corrida (K rectificada), con las métricas escalar, vectorial, relativa y de ángulo. Gráficos:
+`translation_error_boxplot.png`, `translation_scatter.png` y `translation_components.png` (componentes de −t contra el GT
+en el marco de la cámara).
 
 ## Resultados
 

@@ -1,3 +1,7 @@
+30 de Noviembre de 2026:
+- El GT de la métrica vectorial ahora usa la pose completa de la cámara armada con las extrínsecas de cada dataset (`commons.load_camera_poses`), en vez de estimar la dirección de avance contra el GPS y suponer la cámara horizontal. FieldSAFE: heading del GPS de doble antena + `static_tf.xml` del repo del dataset (github.com/mikkelkh/FieldSAFE), con el tractor supuesto nivelado. Rosario: pose del IMU según MINS + `T_cam_imu` de kalibr (`calibration/kalibr_ir_stereo_imu.tar.gz`), exacta en 3D. Incluye el brazo de palanca y la inclinación de las cámaras (~14° hacia abajo en FieldSAFE, ~18° en Rosario), que antes se ignoraba: el GT tenía y = 0 en la cámara cuando en realidad la componente vertical es de 14–19 cm de mediana. En los loops en movimiento de 0,2–3 m de todas las corridas, la mediana del error vectorial baja de 29,1 a 15,6 cm en FieldSAFE y de 18,1 a 8,2 cm en Rosario. El error escalar no cambia.
+- Notebooks de finalRuns con las cuatro métricas (escalar, vectorial, relativa y ángulo) y gráfico de componentes en 02_pnp_rectificado. Se borró `evaluation/translation_error.ipynb`, que duplicaba la métrica escalar.
+
 29 de Noviembre de 2026:
 - Nueva métrica de error de traslación vectorial en commons
 
